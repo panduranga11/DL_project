@@ -1,0 +1,122 @@
+================================================================================
+PROJECT WORKFLOW: END-TO-END DIABETIC RETINOPATHY CLASSIFICATION
+================================================================================
+
+================================================================================
+PIPELINE FLOWCHART
+================================================================================
+
+  [Raw Fundus Images] (Imbalanced, 5 Classes)
+           |
+           v
+  [Data Augmentation Pipeline] 
+   (Flip, Rotate, ColorJitter, Affine)
+           |
+           v
+  [Weighted Random Sampler]
+   (Oversamples minority classes)
+           |
+           v
+  [Perfectly Balanced Mini-Batches (N=32)]
+           |
+           v
+  [ResNet-50 CNN Feature Extractor] <--(Pre-trained ImageNet Weights)
+           |
+           v
+  [Custom Linear Classifier]
+   (Outputs: 0, 1, 2, 3, 4)
+           |
+           v
+  [Loss: Cross Entropy] <--- [Optimizer: Adam] <--- [Scheduler: ReduceLROnPlateau]
+           |
+           v
+  [Epoch-by-Epoch Validation]
+   (Track Best Acc & Restore Weights)
+           |
+           v
+  [Final Fold Evaluation]
+   (Confusion Matrix, ROC-AUC)
+           |
+           v
+  [Clinical Interpretability]
+   (Grad-CAM Heatmaps)
+
+================================================================================1. OBJECTIVE
+--------------------------------------------------
+To develop a robust, highly stable deep learning pipeline capable of classifying 
+fundus images into 5 stages of Diabetic Retinopathy (DR): 
+0: No DR | 1: Mild | 2: Moderate | 3: Severe | 4: Proliferative DR.
+
+
+2. DATA PREPARATION & AUGMENTATION
+--------------------------------------------------
+- Dataset: Pre-processed 224x224 colored fundus images. (Note: The dataset was 
+  already enhanced by the creator, so static pre-processing like CLAHE was intentionally 
+  bypassed to avoid data destruction).
+- Dynamic Augmentation: Instead of using a static CLAHE filter, the training data 
+  is heavily augmented on-the-fly using PyTorch transforms. This forces the model 
+  to learn robust, generalized medical features across all lighting conditions.
+- Augmentations applied: 
+  * Random Horizontal & Vertical Flips
+  * Random Rotations (up to 15 degrees)
+  * Random Affine (shifting and zooming)
+  * ColorJitter (Randomly adjusts brightness, contrast, hue, and saturation dynamically. 
+    This acts as a superior, deep-learning alternative to static CLAHE by training 
+    the model to handle poor contrast scenarios naturally).
+
+
+3. SOLVING CLASS IMBALANCE (Weighted Sampler)
+--------------------------------------------------
+- Problem: The dataset is highly imbalanced (e.g., 1805 healthy images vs. 
+  only 193 Proliferative DR images).
+- Solution: Instead of applying mathematical weights to the loss function, we 
+  implemented a `WeightedRandomSampler` directly into the PyTorch DataLoader.
+- How it works: It calculates the inverse probability of each class and heavily 
+  oversamples the minority classes. 
+- Result: Every single mini-batch passed to the GPU contains a perfectly even mix 
+  of all 5 classes, completely removing majority-class bias.
+
+
+4. MODEL ARCHITECTURE (ResNet-50 Fine-Tuning)
+--------------------------------------------------
+- Base Model: ResNet-50 (a deep Convolutional Neural Network).
+- Transfer Learning: Initialized with pre-trained ImageNet weights, meaning the 
+  network already knows how to detect complex shapes, textures, and edges.
+- Modification: We replaced the final 1000-class classification head with a custom 
+  Linear layer that outputs exactly 5 classes.
+- Full Fine-Tuning: Instead of freezing the network, we pass all ResNet-50 parameters 
+  into the optimizer. This allows the entire deep feature extraction pathway to adapt 
+  specifically to medical features like microaneurysms and hemorrhages.
+
+
+5. TRAINING METHODOLOGY & OPTIMIZATION
+--------------------------------------------------
+- Optimizer: Adam, configured with a low learning rate (1e-4) to gently adjust the 
+  pre-trained weights, and L2 Weight Decay (1e-4) for regularization.
+- Scheduler: `ReduceLROnPlateau`. If the validation loss stagnates for 2 epochs, 
+  the learning rate is automatically halved, helping the model settle perfectly 
+  into the global minimum without bouncing out.
+- Best-Model Tracking: The training loop tracks validation accuracy dynamically. 
+  If the model overfits in later epochs, it automatically discards the degraded 
+  weights and restores the absolute best performing state before saving the `.pth` file.
+
+
+6. VALIDATION & EVALUATION (K-Fold Cross-Validation)
+--------------------------------------------------
+- We use 2-Fold Cross Validation. The dataset is split in half; one half is trained 
+  while the other is tested, and then they swap. 
+- Why this matters: It guarantees that every single image in the dataset is tested 
+  exactly once. This eliminates the risk of a "lucky" train/test split and provides 
+  a highly reliable, mathematically sound evaluation of the model's true accuracy.
+- Metrics Tracked: Accuracy, Precision, Recall, F1-Score, ROC-AUC, and an aggregated 
+  Confusion Matrix.
+
+
+7. CLINICAL INTERPRETABILITY (Grad-CAM)
+--------------------------------------------------
+- A medical model cannot just output a number; it must be explainable.
+- We implemented Gradient-weighted Class Activation Mapping (Grad-CAM). 
+- At the end of training, the model generates heatmaps overlaid on the original 
+  fundus images. These heatmaps highlight the exact pixels and regions the 
+  neural network looked at to make its diagnosis, allowing clinicians to verify 
+  the model's reasoning.
